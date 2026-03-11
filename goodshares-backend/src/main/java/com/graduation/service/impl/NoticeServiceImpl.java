@@ -1,35 +1,30 @@
 package com.graduation.service.impl;
 
-import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.github.pagehelper.PageHelper;
 import com.github.pagehelper.PageInfo;
 import com.graduation.exception.ServiceException;
-import com.graduation.mapper.QuestionMapper;
+import com.graduation.mapper.NoticeMapper;
 import com.graduation.mapper.UserMapper;
 import com.graduation.model.Notice;
-import com.graduation.mapper.NoticeMapper;
-import com.graduation.model.Question;
 import com.graduation.model.User;
 import com.graduation.service.INoticeService;
-import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
-import com.graduation.vo.NoticeQuestionVo;
+import com.graduation.utils.NoticeAssembler;
+import com.graduation.utils.SchemaSupportService;
+import com.graduation.vo.NoticeFlatVo;
+import com.graduation.vo.NoticeItemVo;
+import com.graduation.vo.NoticeSummaryVo;
 import com.graduation.vo.TaskVo;
-import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.jdbc.BadSqlGrammarException;
 import org.springframework.stereotype.Service;
 
 import javax.annotation.Resource;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.stream.Collectors;
 
-/**
- * <p>
- *  服务实现类
- * </p>
- *
- * @author graduation.com
- * @since 2023-03-02
- */
 @Service
 public class NoticeServiceImpl extends ServiceImpl<NoticeMapper, Notice> implements INoticeService {
 
@@ -38,71 +33,129 @@ public class NoticeServiceImpl extends ServiceImpl<NoticeMapper, Notice> impleme
     @Resource
     private NoticeMapper noticeMapper;
     @Resource
-    private QuestionMapper questionMapper;
-
+    private SchemaSupportService schemaSupportService;
+    @Resource
+    private NoticeAssembler noticeAssembler;
+    @Resource
+    private NoticeRealtimeService noticeRealtimeService;
 
     @Override
     public Integer noticeCounts(String username) {
         User user = userMapper.findUserByUsername(username);
-        Integer unreadCount = noticeMapper.getUnreadCount(user.getId());
-        return unreadCount;
+        return noticeMapper.getUnreadCount(user.getId());
     }
 
     @Override
-    public List<NoticeQuestionVo> tabContent(String username) {
+    public NoticeSummaryVo getNoticeSummary(String username, Integer limit) {
         User user = userMapper.findUserByUsername(username);
-        List<NoticeQuestionVo> top10Notice = noticeMapper.getTop10Notice(user.getId());
-        return top10Notice;
-    }
-
-    @PreAuthorize("hasRole('ROLE_TEACHER')")
-    @Override
-    public PageInfo<NoticeQuestionVo> getAllNotices(String username,Integer pageNum,Integer pageSize) {
-        User user = userMapper.findUserByUsername(username);
-        List<NoticeQuestionVo> allNotice = noticeMapper.getAllNotice(user.getId());
-        if (user.getType() == 0){
-            throw new ServiceException();
+        int safeLimit = limit == null || limit < 1 ? 5 : limit;
+        if (!schemaSupportService.hasStructuredNoticeTargetColumns()) {
+            schemaSupportService.warnFeatureUnavailable("notice.answer_id/comment_id", "notice summary");
+            return emptySummary();
         }
-        return new PageInfo<>(allNotice);
+        try {
+            Integer unreadCount = noticeMapper.getUnreadCount(user.getId());
+            List<NoticeFlatVo> latest = noticeMapper.selectLatestUnreadNoticeItems(user.getId(), safeLimit + 1);
+            List<NoticeItemVo> items = latest.stream()
+                    .limit(safeLimit)
+                    .map(noticeAssembler::toItem)
+                    .collect(Collectors.toList());
+            return new NoticeSummaryVo()
+                    .setUnreadCount(unreadCount == null ? 0 : unreadCount)
+                    .setHasMore(unreadCount != null && unreadCount > safeLimit)
+                    .setList(items);
+        } catch (BadSqlGrammarException e) {
+            if (schemaSupportService.isMissingSchemaException(e)) {
+                schemaSupportService.warnFeatureUnavailable("notice.answer_id/comment_id", "notice summary");
+                return emptySummary();
+            }
+            throw e;
+        }
     }
 
-    @PreAuthorize("hasRole('ROLE_TEACHER')")
+    @Override
+    public PageInfo<NoticeItemVo> getAllNotices(String username, Integer pageNum, Integer pageSize) {
+        User user = userMapper.findUserByUsername(username);
+        if (!schemaSupportService.hasStructuredNoticeTargetColumns()) {
+            schemaSupportService.warnFeatureUnavailable("notice.answer_id/comment_id", "notice list");
+            return new PageInfo<>(Collections.<NoticeItemVo>emptyList());
+        }
+        try {
+            PageHelper.startPage(pageNum, pageSize);
+            List<NoticeItemVo> items = noticeMapper.getAllNotice(user.getId())
+                    .stream()
+                    .map(noticeAssembler::toItem)
+                    .collect(Collectors.toList());
+            return new PageInfo<>(items);
+        } catch (BadSqlGrammarException e) {
+            if (schemaSupportService.isMissingSchemaException(e)) {
+                schemaSupportService.warnFeatureUnavailable("notice.answer_id/comment_id", "notice list");
+                return new PageInfo<>(Collections.<NoticeItemVo>emptyList());
+            }
+            throw e;
+        }
+    }
+
     @Override
     public PageInfo<TaskVo> getNoAnswerTasks(String username, Integer pageNum, Integer pageSize) {
         User user = userMapper.findUserByUsername(username);
+        PageHelper.startPage(pageNum, pageSize);
         List<TaskVo> taskVos = noticeMapper.getNoAnswerTasks(user.getId());
-        for (TaskVo vo : taskVos){
-            LocalDateTime createtime = vo.getCreatetime();
-            String date= DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").format(createtime);
-            vo.setCreatedate(date);
-        }
-        if (user.getType() == 0){
-            throw new ServiceException();
-        }
+        fillTaskDate(taskVos);
         return new PageInfo<>(taskVos);
     }
 
     @Override
     public PageInfo<TaskVo> getUnSolveTasks(String username, Integer pageNum, Integer pageSize) {
         User user = userMapper.findUserByUsername(username);
-        List<TaskVo> taskVos =  noticeMapper.getUnSolveTasks(user.getId());
-        for (TaskVo task : taskVos){
-            LocalDateTime createtime = task.getCreatetime();
-            String date= DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").format(createtime);
-            task.setCreatedate(date);
-        }
+        PageHelper.startPage(pageNum, pageSize);
+        List<TaskVo> taskVos = noticeMapper.getUnSolveTasks(user.getId());
+        fillTaskDate(taskVos);
         return new PageInfo<>(taskVos);
     }
 
     @Override
     public PageInfo<TaskVo> getSolvedTasks(String username, Integer pageNum, Integer pageSize) {
         User user = userMapper.findUserByUsername(username);
-        List<TaskVo> taskVos =  noticeMapper.getSolvedTasks(user.getId());
-        for (TaskVo task : taskVos){
-            LocalDateTime createtime = task.getCreatetime();
-            String date= DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").format(createtime);
-            task.setCreatedate(date);
-        }
+        PageHelper.startPage(pageNum, pageSize);
+        List<TaskVo> taskVos = noticeMapper.getSolvedTasks(user.getId());
+        fillTaskDate(taskVos);
         return new PageInfo<>(taskVos);
+    }
+
+    @Override
+    public void markAsRead(String username, Integer noticeId) {
+        User user = userMapper.findUserByUsername(username);
+        try {
+            int rows = noticeMapper.updateNoticeReadStatus(user.getId(), noticeId);
+            if (rows < 0) {
+                throw new ServiceException("Failed to mark notice as read");
+            }
+            if (rows > 0) {
+                noticeRealtimeService.pushNoticeRead(noticeId, user.getId());
+            }
+        } catch (BadSqlGrammarException e) {
+            if (schemaSupportService.isMissingSchemaException(e)) {
+                schemaSupportService.warnFeatureUnavailable("notice.answer_id/comment_id", "notice mark read");
+                return;
+            }
+            throw e;
+        }
+    }
+
+    private void fillTaskDate(List<TaskVo> tasks) {
+        for (TaskVo task : tasks) {
+            LocalDateTime createtime = task.getCreatetime();
+            if (createtime != null) {
+                task.setCreatedate(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").format(createtime));
+            }
+        }
+    }
+
+    private NoticeSummaryVo emptySummary() {
+        return new NoticeSummaryVo()
+                .setUnreadCount(0)
+                .setHasMore(false)
+                .setList(Collections.<NoticeItemVo>emptyList());
     }
 }

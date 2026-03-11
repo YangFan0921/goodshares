@@ -24,6 +24,13 @@ import lombok.experimental.Accessors;
 @TableName("notice")
 public class Notice implements Serializable {
 
+    public static final Integer ASK_QUESTION = 0;
+    public static final Integer ANSWER_QUESTION = 1;
+    public static final Integer COMMENT_ANSWER = 2;
+    public static final Integer COMMENT_QUESTION = 3;
+    public static final Integer QUESTION_LIKE = 4;
+    public static final Integer ANSWER_LIKE = 5;
+
     private static final long serialVersionUID = 1L;
 
     @TableId(value = "id", type = IdType.AUTO)
@@ -40,6 +47,12 @@ public class Notice implements Serializable {
      */
     @TableField("question_id")
     private Integer questionId;
+
+    @TableField("answer_id")
+    private Long answerId;
+
+    @TableField("comment_id")
+    private Long commentId;
 
     /**
      * 创建时间
@@ -64,6 +77,18 @@ public class Notice implements Serializable {
      */
     @TableField("read_status")
     private Integer readStatus;
+
+    @TableField("visible_status")
+    private Integer visibleStatus;
+
+    @TableField("admin_note")
+    private String adminNote;
+
+    @TableField("admin_updated_by")
+    private Integer adminUpdatedBy;
+
+    @TableField("admin_updated_at")
+    private LocalDateTime adminUpdatedAt;
 
 
 }

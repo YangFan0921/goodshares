@@ -57,6 +57,12 @@ public class Answer implements Serializable {
     private String userNickName;
 
     /**
+     * 回答者头像
+     */
+    @TableField(exist = false)
+    private String userAvatarUrl;
+
+    /**
      * 对应的问题id
      */
     @TableField("quest_id")
@@ -74,11 +80,25 @@ public class Answer implements Serializable {
     @TableField("accept_status")
     private Integer acceptStatus;
 
+    @TableField("visible_status")
+    private Integer visibleStatus;
+
+    @TableField("visibility_note")
+    private String visibilityNote;
+
+    @TableField("visibility_updated_by")
+    private Integer visibilityUpdatedBy;
+
+    @TableField("visibility_updated_at")
+    private LocalDateTime visibilityUpdatedAt;
+
     /**
      * 当前回答的所有评论集合
      */
     @TableField(exist = false)
-    private List<Comment> comments=new ArrayList<>();
+    private List<Comment> comments = new ArrayList<>();
 
+    @TableField(exist = false)
+    private Boolean likedByCurrentUser;
 
 }

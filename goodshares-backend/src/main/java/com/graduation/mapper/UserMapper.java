@@ -40,7 +40,7 @@ public interface UserMapper extends BaseMapper<User> {
     List<Permission> findUserPermissionsById(Integer id);
 
     //根据用户名查询UserVo信息
-    @Select("select id,username,nickname,type from user where username=#{username}")
+    @Select("select id,username,nickname,type,avatar_url avatarUrl from user where username=#{username}")
     UserVo findUserVoByUsername(String username);
 
     //根据用户id查询当前用户所有的角色

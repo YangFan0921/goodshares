@@ -62,6 +62,18 @@ public class Comment implements Serializable {
     @TableField("createtime")
     private LocalDateTime createtime;
 
+    @TableField("visible_status")
+    private Integer visibleStatus;
+
+    @TableField("visibility_note")
+    private String visibilityNote;
+
+    @TableField("visibility_updated_by")
+    private Integer visibilityUpdatedBy;
+
+    @TableField("visibility_updated_at")
+    private LocalDateTime visibilityUpdatedAt;
+
 
 
 

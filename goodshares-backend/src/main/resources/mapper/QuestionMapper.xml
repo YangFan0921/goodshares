@@ -18,4 +18,178 @@
         <result column="tag_names" property="tagNames" />
     </resultMap>
 
+    <resultMap id="HotQuestionVoResultMap" type="com.graduation.vo.HotQuestionVo">
+        <id column="id" property="id" />
+        <result column="title" property="title" />
+        <result column="status" property="status" />
+        <result column="page_views" property="pageViews" />
+        <result column="count_answer" property="countAnswer" />
+        <result column="count_comment" property="countComment" />
+        <result column="answer_like_sum" property="answerLikeSum" />
+        <result column="last_activity_time" property="lastActivityTime" />
+        <result column="hot_score" property="hotScore" />
+    </resultMap>
+
+    <sql id="HotAnswerStats">
+        SELECT
+            a.quest_id AS question_id,
+            COUNT(*) AS count_answer,
+            COALESCE(SUM(a.like_count), 0) AS answer_like_sum,
+            MAX(a.createtime) AS last_answer_time
+        FROM answer a
+        WHERE a.visible_status = 1
+        GROUP BY a.quest_id
+    </sql>
+
+    <sql id="HotCommentStats">
+        SELECT
+            a.quest_id AS question_id,
+            COUNT(c.id) AS count_comment,
+            MAX(c.createtime) AS last_comment_time
+        FROM answer a
+        LEFT JOIN comment c ON c.answer_id = a.id AND c.visible_status = 1
+        WHERE a.visible_status = 1
+        GROUP BY a.quest_id
+    </sql>
+
+    <sql id="HotQuestionSelectColumns">
+        SELECT
+            q.id,
+            q.title,
+            q.status,
+            COALESCE(q.page_views, 0) AS page_views,
+            COALESCE(a_stats.count_answer, 0) AS count_answer,
+            COALESCE(c_stats.count_comment, 0) AS count_comment,
+            COALESCE(a_stats.answer_like_sum, 0) AS answer_like_sum,
+            GREATEST(
+                q.createtime,
+                COALESCE(a_stats.last_answer_time, q.createtime),
+                COALESCE(c_stats.last_comment_time, q.createtime)
+            ) AS last_activity_time,
+            ROUND(
+                (
+                    COALESCE(q.page_views, 0)
+                    + COALESCE(a_stats.count_answer, 0) * 18
+                    + COALESCE(c_stats.count_comment, 0) * 8
+                    + COALESCE(a_stats.answer_like_sum, 0) * 6
+                    + CASE q.status
+                        WHEN 1 THEN 6
+                        WHEN 2 THEN 12
+                        ELSE 0
+                      END
+                ) *
+                CASE
+                    WHEN TIMESTAMPDIFF(
+                        HOUR,
+                        GREATEST(
+                            q.createtime,
+                            COALESCE(a_stats.last_answer_time, q.createtime),
+                            COALESCE(c_stats.last_comment_time, q.createtime)
+                        ),
+                        NOW()
+                    ) &lt;= 24 THEN 1.60
+                    WHEN TIMESTAMPDIFF(
+                        HOUR,
+                        GREATEST(
+                            q.createtime,
+                            COALESCE(a_stats.last_answer_time, q.createtime),
+                            COALESCE(c_stats.last_comment_time, q.createtime)
+                        ),
+                        NOW()
+                    ) &lt;= 72 THEN 1.35
+                    WHEN TIMESTAMPDIFF(
+                        HOUR,
+                        GREATEST(
+                            q.createtime,
+                            COALESCE(a_stats.last_answer_time, q.createtime),
+                            COALESCE(c_stats.last_comment_time, q.createtime)
+                        ),
+                        NOW()
+                    ) &lt;= 168 THEN 1.15
+                    WHEN TIMESTAMPDIFF(
+                        HOUR,
+                        GREATEST(
+                            q.createtime,
+                            COALESCE(a_stats.last_answer_time, q.createtime),
+                            COALESCE(c_stats.last_comment_time, q.createtime)
+                        ),
+                        NOW()
+                    ) &lt;= 720 THEN 1.00
+                    ELSE 0.85
+                END,
+                2
+            ) AS hot_score
+    </sql>
+
+    <select id="selectHotQuestions" resultMap="HotQuestionVoResultMap">
+        SELECT ranked.*
+        FROM (
+            <include refid="HotQuestionSelectColumns" />
+            FROM question q
+            LEFT JOIN (
+                <include refid="HotAnswerStats" />
+            ) a_stats ON a_stats.question_id = q.id
+            LEFT JOIN (
+                <include refid="HotCommentStats" />
+            ) c_stats ON c_stats.question_id = q.id
+            WHERE q.delete_status = 0
+        ) ranked
+        ORDER BY ranked.hot_score DESC, ranked.last_activity_time DESC, ranked.page_views DESC, ranked.id DESC
+        LIMIT #{limit}
+    </select>
+
+    <!-- 推荐排序（带分页）：复用热度评分算法，返回完整 Question -->
+    <select id="selectRecommendedQuestions" resultMap="BaseResultMap">
+        SELECT q.*
+        FROM question q
+        LEFT JOIN (
+            <include refid="HotAnswerStats" />
+        ) a_stats ON a_stats.question_id = q.id
+        LEFT JOIN (
+            <include refid="HotCommentStats" />
+        ) c_stats ON c_stats.question_id = q.id
+        WHERE q.delete_status = 0
+        ORDER BY
+            ROUND(
+                (
+                    COALESCE(q.page_views, 0)
+                    + COALESCE(a_stats.count_answer, 0) * 18
+                    + COALESCE(c_stats.count_comment, 0) * 8
+                    + COALESCE(a_stats.answer_like_sum, 0) * 6
+                    + CASE q.status WHEN 1 THEN 6 WHEN 2 THEN 12 ELSE 0 END
+                ) *
+                CASE
+                    WHEN TIMESTAMPDIFF(HOUR, GREATEST(q.createtime, COALESCE(a_stats.last_answer_time, q.createtime), COALESCE(c_stats.last_comment_time, q.createtime)), NOW()) &lt;= 24 THEN 1.60
+                    WHEN TIMESTAMPDIFF(HOUR, GREATEST(q.createtime, COALESCE(a_stats.last_answer_time, q.createtime), COALESCE(c_stats.last_comment_time, q.createtime)), NOW()) &lt;= 72 THEN 1.35
+                    WHEN TIMESTAMPDIFF(HOUR, GREATEST(q.createtime, COALESCE(a_stats.last_answer_time, q.createtime), COALESCE(c_stats.last_comment_time, q.createtime)), NOW()) &lt;= 168 THEN 1.15
+                    WHEN TIMESTAMPDIFF(HOUR, GREATEST(q.createtime, COALESCE(a_stats.last_answer_time, q.createtime), COALESCE(c_stats.last_comment_time, q.createtime)), NOW()) &lt;= 720 THEN 1.00
+                    ELSE 0.85
+                END,
+            2) DESC,
+            q.createtime DESC,
+            q.id DESC
+    </select>
+
+    <!-- 多条件筛选查询 -->
+    <select id="selectFilteredQuestions" resultMap="BaseResultMap">
+        SELECT q.*
+        FROM question q
+        WHERE q.delete_status = 0
+        <if test="statuses != null and statuses != ''">
+            AND FIND_IN_SET(q.status, #{statuses}) &gt; 0
+        </if>
+        <if test="keyword != null and keyword != ''">
+            AND (q.title LIKE CONCAT('%', #{keyword}, '%') OR q.content LIKE CONCAT('%', #{keyword}, '%'))
+        </if>
+        <if test="tags != null and tags != ''">
+            AND FIND_IN_SET(q.tag_names, #{tags}) &gt; 0
+            OR (
+            <foreach item="t" collection="tags.split(',')" separator=" OR " open="(" close=")">
+                q.tag_names LIKE CONCAT('%', #{t}, '%')
+            </foreach>
+            )
+        </if>
+        ORDER BY q.createtime DESC
+    </select>
+
 </mapper>

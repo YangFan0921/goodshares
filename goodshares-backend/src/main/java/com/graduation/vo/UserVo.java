@@ -7,15 +7,15 @@ import java.io.Serializable;
 
 @Data
 @Accessors(chain = true)
-public class UserVo  implements Serializable {
+public class UserVo implements Serializable {
 
     private Integer id;
     private String username;
     private String nickname;
-
-    //提问数
+    private String avatarUrl;
     private int questions;
-    //收藏数
     private int collections;
-    private boolean type;
+    private int followingCount;
+    private int followerCount;
+    private Integer type;
 }

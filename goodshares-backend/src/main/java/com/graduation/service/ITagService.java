@@ -8,7 +8,7 @@ import java.util.Map;
 
 /**
  * <p>
- *  服务类
+ * 服务类
  * </p>
  *
  * @author graduation.com
@@ -18,7 +18,8 @@ public interface ITagService extends IService<Tag> {
 
     List<Tag> getTags();
 
-    //获得所有标签的Map,key是标签名称,value是标签对象
-    Map<String,Tag> getTagMap();
+    // 获得所有标签的Map,key是标签名称,value是标签对象
+    Map<String, Tag> getTagMap();
 
+    java.util.List<com.graduation.vo.KnowledgeZoneVo> getKnowledgeZones();
 }

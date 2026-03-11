@@ -16,4 +16,11 @@ public class AnswerVo implements Serializable {
     @NotBlank(message = "回答内容不能为空")
     private String content;
 
+    public Integer getQuestId() {
+        return questionId;
+    }
+
+    public void setQuestId(Integer questId) {
+        this.questionId = questId;
+    }
 }

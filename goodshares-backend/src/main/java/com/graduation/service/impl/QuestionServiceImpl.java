@@ -1,19 +1,35 @@
 package com.graduation.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
-import com.github.pagehelper.Page;
+import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.github.pagehelper.PageHelper;
 import com.github.pagehelper.PageInfo;
 import com.graduation.exception.ServiceException;
-import com.graduation.mapper.*;
-import com.graduation.model.*;
+import com.graduation.mapper.NoticeMapper;
+import com.graduation.mapper.QuestionLikeMapper;
+import com.graduation.mapper.QuestionMapper;
+import com.graduation.mapper.QuestionTagMapper;
+import com.graduation.mapper.UserCollectMapper;
+import com.graduation.mapper.UserMapper;
+import com.graduation.mapper.UserQuestionMapper;
+import com.graduation.model.Notice;
+import com.graduation.model.Question;
+import com.graduation.model.QuestionLike;
+import com.graduation.model.QuestionTag;
+import com.graduation.model.Tag;
+import com.graduation.model.User;
+import com.graduation.model.UserCollect;
+import com.graduation.model.UserQuestion;
+import com.graduation.service.ILikeService;
 import com.graduation.service.IQuestionService;
-import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.graduation.service.ITagService;
 import com.graduation.service.IUserService;
+import com.graduation.utils.SanitizeResult;
+import com.graduation.utils.SchemaSupportService;
 import com.graduation.vo.HotQuestionVo;
 import com.graduation.vo.QuestionVo;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.jdbc.BadSqlGrammarException;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -23,15 +39,8 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
-/**
- * <p>
- *  服务实现类
- * </p>
- *
- * @author graduation.com
- * @since 2023-03-02
- */
 @Service
 @Slf4j
 public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> implements IQuestionService {
@@ -49,223 +58,458 @@ public class QuestionServiceImpl extends ServiceImpl<QuestionMapper, Question> i
     @Resource
     private NoticeMapper noticeMapper;
     @Resource
+    private QuestionLikeMapper questionLikeMapper;
+    @Resource
     private ITagService tagService;
     @Resource
     private IUserService userService;
-
+    @Resource
+    private ILikeService likeService;
+    @Resource
+    private SchemaSupportService schemaSupportService;
+    @Resource
+    private com.graduation.mapper.AnswerMapper answerMapper;
+    @Resource
+    private NoticeRealtimeService noticeRealtimeService;
+    @Resource
+    private HotQuestionCacheService hotQuestionCacheService;
+    @Resource
+    private SensitiveWordService sensitiveWordService;
 
     @Override
-    public PageInfo<Question> getMyQuestions(String username,Integer pageNum,Integer pageSize) {
-        //根据用户名查询用户信息
+    public PageInfo<Question> getMyQuestions(String username, Integer pageNum, Integer pageSize) {
         User user = userMapper.findUserByUsername(username);
-        //根据当前登录用户id查询问题
         QueryWrapper<Question> query = new QueryWrapper<>();
-        query.eq("user_id",user.getId());
-        query.eq("delete_status",0);
+        query.eq("user_id", user.getId());
+        query.eq("delete_status", 0);
         query.orderByDesc("createtime");
-        //查询前进行分页设置
-        PageHelper.startPage(pageNum,pageSize);
+        PageHelper.startPage(pageNum, pageSize);
         List<Question> questionsList = questionMapper.selectList(query);
-        for (Question question : questionsList){
-            List<Tag> tags = tagName2Tags(question.getTagNames());
-            question.setTags(tags);
-        }
-        log.debug("当前用户问题数量: {}",questionsList.size());
-//        System.out.println("当前问题："+questionsList);
+        fillTags(questionsList);
         return new PageInfo<>(questionsList);
     }
 
     @Override
-    public PageInfo<Question> getClassroomQuestions(String username,Integer pageNum,Integer pageSize) {
-        User user = userMapper.findUserByUsername(username);
+    public PageInfo<Question> getClassroomQuestions(String username, Integer pageNum, Integer pageSize) {
         PageHelper.startPage(pageNum, pageSize);
-        List<Question> classroomQuestions = questionMapper.getClassroomQuestions(user.getClassroomId());
-        for (Question question : classroomQuestions){
-            List<Tag> tags = tagName2Tags(question.getTagNames());
-            question.setTags(tags);
-        }
-        log.debug("当前用户同班级的问题数量: {}",classroomQuestions.size());
-        return new PageInfo<>(classroomQuestions);
+        List<Question> allQuestions = questionMapper.getAllQuestions();
+        fillTags(allQuestions);
+        return new PageInfo<>(allQuestions);
     }
 
     @Transactional
     @Override
     public void saveQuestion(QuestionVo questionVo, String username) {
-        //根据用户名查询用户信息
         User user = userMapper.findUserByUsername(username);
-        //根据学生选中的标签构建tag_names列的值
-        StringBuilder builder = new StringBuilder();
-        //{"java基础","javaSE","面试题"}
-        for (String tagName : questionVo.getTagNames()){
-            builder.append(tagName).append(",");
-        }
-        //"java基础,javaSE,面试题"
-        String tagNames = builder.deleteCharAt(builder.length()-1).toString();
-        //实例化Question对象并赋值
+        String tagNames = joinNames(questionVo.getTagNames(), true, "Tags cannot be empty");
+        SanitizeResult titleResult = sensitiveWordService.sanitizePlainText(questionVo.getTitle());
+        SanitizeResult contentResult = sensitiveWordService.sanitizeRichText(questionVo.getContent());
         Question question = new Question()
-                .setTitle(questionVo.getTitle())
-                .setContent(questionVo.getContent())
+                .setTitle(titleResult.getSanitizedText())
+                .setContent(contentResult.getSanitizedText())
                 .setUserNickName(user.getNickname())
                 .setUserId(user.getId())
                 .setCreatetime(LocalDateTime.now())
-                .setStatus(0)
+                .setStatus(Question.POSTED)
                 .setPageViews(0)
                 .setPublicStatus(0)
                 .setDeleteStatus(0)
                 .setTagNames(tagNames);
-        //新增到数据库
-        int num = questionMapper.insert(question);
-        if(num!=1){
-            throw new ServiceException("服务器忙!");
+        int rows = questionMapper.insert(question);
+        if (rows != 1) {
+            throw new ServiceException("Failed to create question");
         }
-        //新增Question和tag的关系
-        //获取包含所有标签的Map
-        Map<String, Tag> tagMap = tagService.getTagMap();
-        for (String tagName : questionVo.getTagNames()){
-            Tag t = tagMap.get(tagName);
-            QuestionTag questionTag = new QuestionTag()
-                    .setQuestionId(question.getId())
-                    .setTagId(t.getId());
-            num = questionTagMapper.insert(questionTag);
-            if(num!=1){
-                throw new ServiceException("服务器忙");
-            }
-            log.debug("新增了问题和标签的关系:{}",questionTag);
+        bindTags(question.getId(), questionVo.getTagNames());
+        bindTeachersAndNotices(question, questionVo.getTeacherNickNames());
+        hotQuestionCacheService.refreshQuestion(question.getId());
+    }
+
+    @Transactional
+    @Override
+    public void updateQuestion(String username, Integer questionId, QuestionVo questionVo) {
+        User user = userMapper.findUserByUsername(username);
+        Question question = questionMapper.selectById(questionId);
+        if (question == null || !Objects.equals(question.getDeleteStatus(), 0)) {
+            throw new ServiceException("Question not found");
         }
-        //新增User(教师)和Question的关系
-        //获取包含所有讲师的Map
-        Map<String, User> teacherMap = userService.getTeacherMap();
-        for (String nickName : questionVo.getTeacherNicknames()){
-            User teacher = teacherMap.get(nickName);
-            UserQuestion userQuestion = new UserQuestion()
-                    .setUserId(teacher.getId())
-                    .setQuestionId(question.getId())
-                    .setCreatetime(LocalDateTime.now());
-            num = userQuestionMapper.insert(userQuestion);
-            if(num!=1){
-                throw new ServiceException("服务器忙");
-            }
-            log.debug("新增了讲师和问题的关系:{}",userQuestion);
-
-            Notice notice = new Notice()
-                    .setType(1)
-                    .setQuestionId(question.getId())
-                    .setCreatetime(question.getCreatetime())
-                    .setUserId(question.getUserId())
-                    .setReplyUserId(teacher.getId())
-                    .setReadStatus(0);
-            int noticeNum = noticeMapper.insert(notice);
-            if(noticeNum!=1){
-                throw new ServiceException("服务器忙");
-            }
+        if (!Objects.equals(user.getId(), question.getUserId())) {
+            throw new ServiceException("You cannot edit this question");
         }
-
-
+        String tagNames = joinNames(questionVo.getTagNames(), true, "Tags cannot be empty");
+        SanitizeResult titleResult = sensitiveWordService.sanitizePlainText(questionVo.getTitle());
+        SanitizeResult contentResult = sensitiveWordService.sanitizeRichText(questionVo.getContent());
+        question.setTitle(titleResult.getSanitizedText())
+                .setContent(contentResult.getSanitizedText())
+                .setTagNames(tagNames);
+        int rows = questionMapper.updateById(question);
+        if (rows != 1) {
+            throw new ServiceException("Failed to update question");
+        }
+        QueryWrapper<QuestionTag> tagQuery = new QueryWrapper<>();
+        tagQuery.eq("question_id", questionId);
+        questionTagMapper.delete(tagQuery);
+        bindTags(questionId, questionVo.getTagNames());
+        hotQuestionCacheService.refreshQuestion(questionId);
     }
 
     @Override
     public Integer countQuestionsByUserId(Integer userId) {
         QueryWrapper<Question> queryWrapper = new QueryWrapper<>();
-        queryWrapper.eq("user_id",userId);
-        queryWrapper.eq("delete_status",0);
-        Integer count = questionMapper.selectCount(queryWrapper);
-        return count;
+        queryWrapper.eq("user_id", userId);
+        queryWrapper.eq("delete_status", 0);
+        return questionMapper.selectCount(queryWrapper);
     }
 
     @Override
     public Integer collectQuestionsByUserId(Integer userId) {
         QueryWrapper<UserCollect> query = new QueryWrapper<>();
         query.eq("user_id", userId);
-        Integer count = userCollectMapper.selectCount(query);
-        return count;
+        return userCollectMapper.selectCount(query);
     }
 
-    @PreAuthorize("hasRole('ROLE_TEACHER')")
+    @PreAuthorize("hasAuthority('ROLE_TEACHER')")
     @Override
     public PageInfo<Question> getTeacherQuestions(String username, Integer pageNum, Integer pageSize) {
-        User user = userMapper.findUserByUsername(username);
-        //设置分页
-        PageHelper.startPage(pageNum,pageSize);
-        List<Question> teacherQuestions = questionMapper.findTeacherQuestions(user.getId(),user.getClassroomId());
-        //对查询出的问题包含的标签进行赋值
-        for (Question question : teacherQuestions){
-            List<Tag> tags = tagName2Tags(question.getTagNames());
-            question.setTags(tags);
-        }
-        if (user.getType() == 0){
-            throw new ServiceException();
-        }
-        return new PageInfo<>(teacherQuestions);
-
+        PageHelper.startPage(pageNum, pageSize);
+        List<Question> allQuestions = questionMapper.getAllQuestions();
+        fillTags(allQuestions);
+        return new PageInfo<>(allQuestions);
     }
 
     @Override
-    public Question getQuestionById(String username,Integer id) {
+    public Question getQuestionById(String username, Integer id) {
         User user = userMapper.findUserByUsername(username);
         Question question = questionMapper.selectById(id);
-        QueryWrapper<Notice> query =  new QueryWrapper<>();
-        query.eq("reply_user_id",user.getId());
-        query.eq("question_id",id);
-        Notice notice = noticeMapper.selectOne(query);
-        if (notice != null){
-            noticeMapper.updateNoticeReadStatus(user.getId(),id);
+        if (question == null || !Objects.equals(question.getDeleteStatus(), 0)) {
+            throw new ServiceException("Question not found");
         }
-        //给问题的标签赋值
-        List<Tag> tags = tagName2Tags(question.getTagNames());
-        question.setTags(tags);
+        question.setTags(tagName2Tags(question.getTagNames()));
+        enrichQuestionInteractions(question, user.getId());
         return question;
     }
 
     @Override
     public List<HotQuestionVo> getHotQuestion(String username) {
-        User user = userMapper.findUserByUsername(username);
-        List<Question> questions = questionMapper.getHotQuestionList(user.getClassroomId());
-//        QueryWrapper<User> userQuery = new QueryWrapper<>();
-//        QueryWrapper<Question> questionQuery =  new QueryWrapper<>();
-//        userQuery.eq("classroom_id",user.getClassroomId());
-//        QueryWrapper<User> id = userQuery.select("id");
-//        List<User> users = userMapper.selectList(userQuery);
-//        questionQuery.in("user_id",id);
-//        questionQuery.orderByDesc("page_views").last("limit 10");
-//        List<Question> questions = questionMapper.selectList(questionQuery);
-        List<HotQuestionVo> hotQuestionVo = new ArrayList<>();
-        for (Question question :questions){
-            HotQuestionVo qv = new HotQuestionVo();
-            Integer countAnswer = questionMapper.countAnswer(question.getId());
-            qv.setId(question.getId());
-            qv.setTitle(question.getTitle());
-            qv.setStatus(question.getStatus());
-            qv.setPageViews(question.getPageViews());
-            qv.setCountAnswer(countAnswer);
-            hotQuestionVo.add(qv);
+        Integer limit = 10;
+        List<HotQuestionVo> cached = hotQuestionCacheService.loadHotQuestions(limit);
+        if (!cached.isEmpty()) {
+            return cached;
         }
-        return hotQuestionVo;
+        List<HotQuestionVo> fallback = questionMapper.selectHotQuestions(limit);
+        try {
+            hotQuestionCacheService.preloadHotQuestions(questionMapper.selectHotQuestions(100));
+        } catch (Exception ignored) {
+        }
+        return fallback;
     }
 
     @Override
     public int deleteQuestionById(String username, Integer id) {
         User user = userMapper.findUserByUsername(username);
         Question question = questionMapper.selectById(id);
-        if (user.getId() == question.getUserId()){
-            int num = questionMapper.deleteQuestionById(id);
-            return num;
-        }else {
-            throw new ServiceException("您无法删除此问题！");
+        if (question == null || !Objects.equals(question.getDeleteStatus(), 0)) {
+            throw new ServiceException("Question not found");
+        }
+        if (Objects.equals(user.getId(), question.getUserId())) {
+            int rows = questionMapper.deleteQuestionById(id);
+            if (rows > 0) {
+                hotQuestionCacheService.evictQuestion(id);
+            }
+            return rows;
+        }
+        throw new ServiceException("You cannot delete this question");
+    }
+
+    @Transactional
+    @Override
+    public Integer likeQuestion(String username, Integer questionId) {
+        ensureQuestionLikeWritable();
+        User user = userMapper.findUserByUsername(username);
+        Question question = questionMapper.selectById(questionId);
+        if (question == null || !Objects.equals(question.getDeleteStatus(), 0)) {
+            throw new ServiceException("Question not found");
+        }
+        QueryWrapper<QuestionLike> query = new QueryWrapper<>();
+        query.eq("user_id", user.getId()).eq("question_id", questionId);
+        try {
+            boolean created = false;
+            if (questionLikeMapper.selectCount(query) == 0) {
+                QuestionLike questionLike = new QuestionLike()
+                        .setUserId(user.getId())
+                        .setQuestionId(questionId)
+                        .setCreatetime(LocalDateTime.now());
+                int rows = questionLikeMapper.insert(questionLike);
+                if (rows != 1) {
+                    throw new ServiceException("Failed to like question");
+                }
+                created = true;
+            }
+            if (created) {
+                createQuestionLikeNotice(question, user);
+            }
+        } catch (BadSqlGrammarException e) {
+            handleMissingQuestionLikeSchema(e);
+        }
+        return likeService.countQuestionLikes(questionId);
+    }
+
+    @Transactional
+    @Override
+    public Integer unlikeQuestion(String username, Integer questionId) {
+        ensureQuestionLikeWritable();
+        User user = userMapper.findUserByUsername(username);
+        QueryWrapper<QuestionLike> query = new QueryWrapper<>();
+        query.eq("user_id", user.getId()).eq("question_id", questionId);
+        try {
+            questionLikeMapper.delete(query);
+        } catch (BadSqlGrammarException e) {
+            handleMissingQuestionLikeSchema(e);
+        }
+        return likeService.countQuestionLikes(questionId);
+    }
+
+    @Override
+    public PageInfo<Question> getRecommendedQuestions(Integer pageNum, Integer pageSize) {
+        PageHelper.startPage(pageNum, pageSize);
+        List<Question> recommended = questionMapper.selectRecommendedQuestions();
+        fillTags(recommended);
+        return new PageInfo<>(recommended);
+    }
+
+    @Override
+    public PageInfo<Question> getFilteredQuestions(String statuses, String keyword, String tags, Integer pageNum,
+            Integer pageSize) {
+        PageHelper.startPage(pageNum, pageSize);
+        List<Question> filtered = questionMapper.selectFilteredQuestions(statuses, keyword, tags);
+        fillTags(filtered);
+        return new PageInfo<>(filtered);
+    }
+
+    @Override
+    public com.graduation.vo.DashboardDataVo getDashboardData() {
+        com.graduation.vo.DashboardDataVo vo = new com.graduation.vo.DashboardDataVo();
+
+        // 1. 核心指标
+        QueryWrapper<Question> qQw = new QueryWrapper<>();
+        qQw.eq("delete_status", 0);
+        vo.setTotalQuestions(questionMapper.selectCount(qQw));
+        vo.setTotalAnswers(answerMapper.selectCount(new QueryWrapper<com.graduation.model.Answer>().eq("visible_status", 1)));
+        vo.setTotalUsers(userMapper.selectCount(new QueryWrapper<>()));
+        vo.setTodayNewQuestions(questionMapper.countTodayNewQuestions());
+
+        // 2. 状态发布
+        List<Map<String, Object>> statusDist = questionMapper.selectStatusDistribution();
+        long posted = 0, solving = 0, solved = 0;
+        for (Map<String, Object> map : statusDist) {
+            Integer status = ((Number) map.get("status")).intValue();
+            Long cnt = ((Number) map.get("cnt")).longValue();
+            if (Question.POSTED.equals(status))
+                posted = cnt;
+            else if (Question.SOLVING.equals(status))
+                solving = cnt;
+            else if (Question.SOLVED.equals(status))
+                solved = cnt;
+        }
+        vo.setPostedCount(posted);
+        vo.setSolvingCount(solving);
+        vo.setSolvedCount(solved);
+
+        // 3. 标签 Top 10
+        vo.setTagDistribution(questionMapper.selectTopTagsDistribution());
+
+        // 4. 近7天趋势 (填充空缺日期)
+        List<String> last7Days = new ArrayList<>();
+        LocalDateTime now = LocalDateTime.now();
+        for (int i = 6; i >= 0; i--) {
+            last7Days.add(now.minusDays(i).format(java.time.format.DateTimeFormatter.ofPattern("MM-dd")));
+        }
+        vo.setDateLabels(last7Days);
+
+        List<Map<String, Object>> qTrend = questionMapper.selectQuestionTrend();
+        List<Map<String, Object>> aTrend = questionMapper.selectAnswerTrend();
+
+        List<Long> qData = new ArrayList<>();
+        List<Long> aData = new ArrayList<>();
+
+        for (String dateStr : last7Days) {
+            qData.add(findCountInTrend(qTrend, dateStr));
+            aData.add(findCountInTrend(aTrend, dateStr));
+        }
+        vo.setQuestionTrend(qData);
+        vo.setAnswerTrend(aData);
+
+        return vo;
+    }
+
+    private Long findCountInTrend(List<Map<String, Object>> trend, String targetDate) {
+        for (Map<String, Object> map : trend) {
+            if (targetDate.equals(map.get("date_str"))) {
+                return ((Number) map.get("cnt")).longValue();
+            }
+        }
+        return 0L;
+    }
+
+    public List<Tag> tagName2Tags(String tagNames) {
+        if (tagNames == null || tagNames.trim().isEmpty()) {
+            return new ArrayList<>();
+        }
+        String[] names = tagNames.split(",");
+        Map<String, Tag> tagMap = tagService.getTagMap();
+        List<Tag> tags = new ArrayList<>();
+        for (String name : names) {
+            Tag tag = tagMap.get(name);
+            if (tag != null) {
+                tags.add(tag);
+            }
+        }
+        return tags;
+    }
+
+    private void fillTags(List<Question> questions) {
+        for (Question question : questions) {
+            question.setTags(tagName2Tags(question.getTagNames()));
         }
     }
 
+    private void enrichQuestionInteractions(Question question, Integer currentUserId) {
+        question.setLikeCount(likeService.countQuestionLikes(question.getId()));
+        question.setCollectCount(likeService.countQuestionCollections(question.getId()));
+        question.setLikedByCurrentUser(likeService.isQuestionLikedByUser(question.getId(), currentUserId));
+        question.setCollectedByCurrentUser(likeService.isQuestionCollectedByUser(question.getId(), currentUserId));
+    }
 
-    //根据tag_names的值获得一个对应的List<Tag>集合
-    public List<Tag> tagName2Tags(String tagNames){
-        //tagNames :  "Java基础,Java SE,面试题"
-        // names:   {"Java基础","Java SE","面试题"}
-        String[] names = tagNames.split(",");
-        //获取包含所有标签的Map
-        Map<String,Tag> tagMap = tagService.getTagMap();
-        List<Tag> tags = new ArrayList<>();
-        for (String name : names){
-            tags.add(tagMap.get(name));
+    private String joinNames(String[] names, boolean required, String emptyMessage) {
+        if ((names == null || names.length == 0) && required) {
+            throw new ServiceException(emptyMessage);
         }
-        return tags;
+        if (names == null || names.length == 0) {
+            return "";
+        }
+        StringBuilder builder = new StringBuilder();
+        for (String name : names) {
+            if (name == null || name.trim().isEmpty()) {
+                continue;
+            }
+            builder.append(name.trim()).append(",");
+        }
+        if (builder.length() == 0) {
+            if (required) {
+                throw new ServiceException(emptyMessage);
+            }
+            return "";
+        }
+        return builder.deleteCharAt(builder.length() - 1).toString();
+    }
+
+    private void bindTags(Integer questionId, String[] tagNames) {
+        Map<String, Tag> tagMap = tagService.getTagMap();
+        for (String tagName : tagNames) {
+            Tag tag = tagMap.get(tagName);
+            if (tag == null) {
+                throw new ServiceException("Tag does not exist");
+            }
+            QuestionTag questionTag = new QuestionTag()
+                    .setQuestionId(questionId)
+                    .setTagId(tag.getId());
+            int rows = questionTagMapper.insert(questionTag);
+            if (rows != 1) {
+                throw new ServiceException("Failed to bind tags");
+            }
+        }
+    }
+
+    private void bindTeachersAndNotices(Question question, String[] teacherNickNames) {
+        if (teacherNickNames == null || teacherNickNames.length == 0) {
+            return;
+        }
+        Map<String, User> teacherMap = userService.getTeacherMap();
+        for (String nickName : teacherNickNames) {
+            if (nickName == null || nickName.trim().isEmpty()) {
+                continue;
+            }
+            User teacher = teacherMap.get(nickName);
+            if (teacher == null) {
+                throw new ServiceException("Assigned teacher does not exist");
+            }
+            UserQuestion userQuestion = new UserQuestion()
+                    .setUserId(teacher.getId())
+                    .setQuestionId(question.getId())
+                    .setCreatetime(LocalDateTime.now());
+            int relationRows = userQuestionMapper.insert(userQuestion);
+            if (relationRows != 1) {
+                throw new ServiceException("Failed to bind teacher");
+            }
+            if (!Objects.equals(question.getUserId(), teacher.getId())) {
+                Notice notice = new Notice()
+                        .setType(Notice.ASK_QUESTION)
+                        .setQuestionId(question.getId())
+                        .setCreatetime(question.getCreatetime())
+                        .setUserId(question.getUserId())
+                        .setReplyUserId(teacher.getId())
+                        .setReadStatus(0);
+                int noticeRows = noticeMapper.insert(notice);
+                if (noticeRows != 1) {
+                    throw new ServiceException("Failed to create notice");
+                }
+                noticeRealtimeService.pushNoticeCreated(notice.getId(), teacher.getId());
+            }
+        }
+    }
+
+    private void createQuestionLikeNotice(Question question, User actor) {
+        if (Objects.equals(question.getUserId(), actor.getId())) {
+            return;
+        }
+        if (!schemaSupportService.hasStructuredNoticeTargetColumns()) {
+            schemaSupportService.warnFeatureUnavailable("notice.answer_id/comment_id", "question like notice write");
+            return;
+        }
+        try {
+            Notice notice = new Notice()
+                    .setType(Notice.QUESTION_LIKE)
+                    .setQuestionId(question.getId())
+                    .setCreatetime(LocalDateTime.now())
+                    .setUserId(actor.getId())
+                    .setReplyUserId(question.getUserId())
+                    .setReadStatus(0);
+            int rows = noticeMapper.insert(notice);
+            if (rows == 1) {
+                noticeRealtimeService.pushNoticeCreated(notice.getId(), question.getUserId());
+            }
+        } catch (BadSqlGrammarException e) {
+            if (schemaSupportService.isMissingSchemaException(e)) {
+                schemaSupportService.warnFeatureUnavailable("notice.answer_id/comment_id", "question like notice write");
+                return;
+            }
+            throw e;
+        }
+    }
+
+    private void ensureQuestionLikeWritable() {
+        if (!schemaSupportService.hasQuestionLikeTable()) {
+            schemaSupportService.warnFeatureUnavailable("question_like", "question like write");
+            throw new ServiceException("当前数据库未完成点赞功能初始化");
+        }
+    }
+
+    private void handleMissingQuestionLikeSchema(BadSqlGrammarException e) {
+        if (schemaSupportService.isMissingSchemaException(e)) {
+            schemaSupportService.warnFeatureUnavailable("question_like", "question like write");
+            throw new ServiceException("当前数据库未完成点赞功能初始化");
+        }
+        throw e;
+    }
+
+    @Override
+    public PageInfo<Question> getFollowingQuestions(String username, Integer pageNum, Integer pageSize) {
+        com.graduation.model.User user = userMapper.findUserByUsername(username);
+        if (user == null) {
+            throw new com.graduation.exception.ServiceException("User not found");
+        }
+        com.github.pagehelper.PageHelper.startPage(pageNum, pageSize);
+        List<Question> questions = questionMapper.selectFollowingQuestions(user.getId());
+        fillTags(questions);
+        return new com.github.pagehelper.PageInfo<>(questions);
     }
 }

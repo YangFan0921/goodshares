@@ -94,8 +94,29 @@ public class Question implements Serializable {
     @TableField("tag_names")
     private String tagNames;
 
+    @TableField("visibility_note")
+    private String visibilityNote;
+
+    @TableField("visibility_updated_by")
+    private Integer visibilityUpdatedBy;
+
+    @TableField("visibility_updated_at")
+    private LocalDateTime visibilityUpdatedAt;
+
     @TableField(exist = false)
     private List<Tag> tags;
+
+    @TableField(exist = false)
+    private Integer likeCount;
+
+    @TableField(exist = false)
+    private Integer collectCount;
+
+    @TableField(exist = false)
+    private Boolean likedByCurrentUser;
+
+    @TableField(exist = false)
+    private Boolean collectedByCurrentUser;
 
 
 }

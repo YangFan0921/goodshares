@@ -4,6 +4,7 @@ import lombok.Data;
 import lombok.experimental.Accessors;
 
 import java.io.Serializable;
+import java.time.LocalDateTime;
 
 @Data
 @Accessors(chain = true)
@@ -18,5 +19,10 @@ public class HotQuestionVo implements Serializable {
     private Integer pageViews;
     //回答数
     private Integer countAnswer;
+
+    private Integer countComment;
+    private Integer answerLikeSum;
+    private LocalDateTime lastActivityTime;
+    private Double hotScore;
 
 }
