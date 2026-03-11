@@ -1,0 +1,20 @@
+# backend
+goodshares-backend/target/
+goodshares-backend/*.log
+goodshares-backend/error.log
+goodshares-backend/err.txt
+goodshares-backend/compile_error.txt
+goodshares-backend/hs_err_pid*.log
+
+# frontend
+goodshares-frontend/node_modules/
+goodshares-frontend/dist/
+
+# workspace / editor
+.vscode/
+**/.idea/
+**/*.iml
+.DS_Store
+
+# legacy directory excluded from root repo
+Online/
